@@ -36,6 +36,23 @@ services:
       retries: 12
       start_period: 15s
 
+  producer:
+    build:
+      context: .
+      dockerfile: producer/Dockerfile
+    environment:
+      <<: *app-env
+      PRODUCER_RATE: ${PRODUCER_RATE:-50}
+      PRODUCER_ACCOUNTS: ${PRODUCER_ACCOUNTS:-2000}
+      PRODUCER_SEED: ${PRODUCER_SEED:-42}
+      DRIFT_MODE: ${DRIFT_MODE:-false}
+    depends_on:
+      redpanda:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+    restart: unless-stopped
+
   # --------------------------------------------------------- feature store
   redis:
     image: redis:7.4-alpine
