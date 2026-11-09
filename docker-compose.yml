@@ -53,6 +53,20 @@ services:
         condition: service_healthy
     restart: unless-stopped
 
+  consumer:
+    build:
+      context: .
+      dockerfile: consumer/Dockerfile
+    environment:
+      <<: *app-env
+      KAFKA_GROUP_ID: feature-processor
+    depends_on:
+      redpanda:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+    restart: unless-stopped
+
   # --------------------------------------------------------- feature store
   redis:
     image: redis:7.4-alpine
