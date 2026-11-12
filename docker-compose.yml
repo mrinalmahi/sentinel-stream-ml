@@ -120,6 +120,23 @@ services:
       retries: 12
       start_period: 20s
 
+  # ------------------------------------------------------------ training
+  trainer:
+    build:
+      context: .
+      dockerfile: training/Dockerfile
+    environment:
+      <<: *app-env
+      TRAIN_EVENTS: ${TRAIN_EVENTS:-300000}
+    volumes:
+      - model-store:/models
+    depends_on:
+      mlflow:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+    restart: unless-stopped
+
   # ------------------------------------------------------------- serving
   api:
     build:

@@ -15,6 +15,11 @@ The generator is a small discrete-event simulator:
   ``account_takeover``  new device in a far-away location, 1-3 high-value
                         online purchases in resellable categories.
   ``high_risk_spend``   single very large charge in a high-risk category.
+  ``friendly_fraud``    an ordinary-looking purchase later disputed by the
+                        cardholder (irreducible label noise).
+
+  Legit in-app purchase sessions (bursts of tiny digital charges on a trusted
+  device) deliberately resemble card testing.
 
 * **Drift toggle** – ``drift=True`` shifts the world: amounts inflate, the
   online / digital share grows, customers travel more, fraud is more frequent
@@ -104,8 +109,8 @@ EVERYDAY_BASE_WEIGHTS = [0.30, 0.20, 0.12, 0.18, 0.04, 0.06, 0.10]
 RISKY_CATEGORIES = ["gift_cards", "jewelry", "crypto", "gambling"]
 ONLINE_FIRST = {"digital_goods", "gift_cards", "crypto", "gambling"}
 
-FRAUD_PATTERNS = ("card_testing", "account_takeover", "high_risk_spend")
-FRAUD_PATTERN_WEIGHTS = (0.35, 0.40, 0.25)
+FRAUD_PATTERNS = ("card_testing", "account_takeover", "high_risk_spend", "friendly_fraud")
+FRAUD_PATTERN_WEIGHTS = (0.32, 0.33, 0.20, 0.15)
 
 
 @dataclass
@@ -227,6 +232,9 @@ class TransactionGenerator:
             pattern = r.choices(FRAUD_PATTERNS, weights=FRAUD_PATTERN_WEIGHTS)[0]
             for txn in getattr(self, f"_fraud_{pattern}")(account, ts):
                 self._schedule(txn)
+        elif r.random() < 0.006:  # legit in-app purchase session (looks like card testing)
+            for txn in self._legit_session(account, ts):
+                self._schedule(txn)
         else:
             self._schedule(self._legit(account, ts))
 
@@ -303,7 +311,7 @@ class TransactionGenerator:
         lat += r.gauss(0, 0.02)
         lon += r.gauss(0, 0.02)
 
-        if r.random() < 0.004:  # bought a new phone
+        if r.random() < 0.01:  # bought a new phone
             account.devices.append(f"dev-{r.getrandbits(40):010x}")
         device = r.choice(account.devices[-2:])
 
@@ -319,18 +327,48 @@ class TransactionGenerator:
             )
         return self._txn(account, ts, amount, category, channel, device, lat, lon, merchant)
 
+    def _legit_session(self, account: Account, ts: float) -> list[dict]:
+        r = self.rng
+        device = r.choice(account.devices[-2:])
+        lat, lon = account.home
+        out, t = [], ts
+        for _ in range(r.randint(2, 7)):
+            out.append(
+                self._txn(
+                    account,
+                    t,
+                    r.choice([0.99, 1.99, 2.99, 4.99, 9.99]),
+                    "digital_goods",
+                    "online",
+                    device,
+                    lat + r.gauss(0, 0.02),
+                    lon + r.gauss(0, 0.02),
+                )
+            )
+            t += r.uniform(10, 90)
+        return out
+
+    def _fraud_friendly_fraud(self, account: Account, ts: float) -> list[dict]:
+        """A genuine-looking purchase the cardholder later disputes (label noise)."""
+        txn = self._legit(account, ts)
+        txn["is_fraud"], txn["fraud_pattern"] = 1, "friendly_fraud"
+        return [txn]
+
     def _fraud_card_testing(self, account: Account, ts: float) -> list[dict]:
         r = self.rng
         device = f"dev-{r.getrandbits(40):010x}"
-        _, lat, lon = r.choice(REMOTE_CITIES + HOME_CITIES)
+        if r.random() < 0.5:  # VPN exit in the victim's country
+            lat, lon = account.home
+        else:
+            _, lat, lon = r.choice(REMOTE_CITIES + HOME_CITIES)
         out, t = [], ts
-        for _ in range(r.randint(4, 12)):
+        for _ in range(r.randint(3, 10)):
             cat = r.choice(["digital_goods", "gift_cards"])
             out.append(
                 self._txn(
                     account,
                     t,
-                    r.uniform(0.5, 4.99),
+                    r.uniform(0.5, 4.99) if r.random() < 0.6 else r.uniform(5, 30),
                     cat,
                     "online",
                     device,
@@ -339,7 +377,7 @@ class TransactionGenerator:
                     fraud_pattern="card_testing",
                 )
             )
-            t += r.expovariate(1 / 8.0)
+            t += r.expovariate(1 / 25.0)
         if r.random() < 0.4:  # cash-out after the card is confirmed working
             out.append(
                 self._txn(
@@ -358,8 +396,10 @@ class TransactionGenerator:
 
     def _fraud_account_takeover(self, account: Account, ts: float) -> list[dict]:
         r = self.rng
-        device = f"dev-{r.getrandbits(40):010x}"
-        if self.drift and r.random() < 0.5:  # fraudster proxies through victim's city
+        # 25%: hijacked session on a trusted device, otherwise the fraudster's own device
+        new_device = f"dev-{r.getrandbits(40):010x}"
+        device = r.choice(account.devices) if r.random() < 0.25 else new_device
+        if r.random() < (0.6 if self.drift else 0.35):  # proxy through the victim's city
             lat, lon = account.home
         else:
             _, lat, lon = r.choice(REMOTE_CITIES)
