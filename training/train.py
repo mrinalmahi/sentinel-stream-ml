@@ -201,10 +201,16 @@ def run_training(
     onnx_model = export_onnx(model)
     model_bytes = onnx_model.SerializeToString()
     onnx_proba = onnx_predict(model_bytes, X_test)
+    # ONNX evaluates trees in float32, so tiny numeric differences are expected;
+    # what must not change is the decision at the operating threshold.
     parity = float(np.max(np.abs(onnx_proba - test_proba)))
+    flips = int(np.sum((onnx_proba >= threshold) != (test_proba >= threshold)))
     metrics["onnx_max_abs_diff"] = parity
-    if parity > 1e-4:
-        raise RuntimeError(f"ONNX output diverges from LightGBM (max abs diff {parity:.2e})")
+    metrics["onnx_decision_flips"] = float(flips)
+    if parity > 1e-3 or flips > max(1, len(test_proba) // 10_000):
+        raise RuntimeError(
+            f"ONNX output diverges from LightGBM (max abs diff {parity:.2e}, {flips} flips)"
+        )
 
     reference = test.sample(min(REFERENCE_ROWS, len(test)), random_state=seed)
     reference = reference[FEATURE_NAMES].assign(

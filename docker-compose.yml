@@ -60,6 +60,8 @@ services:
     environment:
       <<: *app-env
       KAFKA_GROUP_ID: feature-processor
+      # score every streamed transaction through the API before updating features
+      SCORING_URL: ${SCORING_URL-http://api:8000/predict}
     depends_on:
       redpanda:
         condition: service_healthy
@@ -92,6 +94,7 @@ services:
       - "5432:5432"
     volumes:
       - postgres-data:/var/lib/postgresql/data
+      - ./infra/postgres/init.sql:/docker-entrypoint-initdb.d/001-init.sql:ro
     healthcheck:
       test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER:-sentinel} -d ${POSTGRES_DB:-sentinel}"]
       interval: 5s
