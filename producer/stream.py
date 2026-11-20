@@ -40,6 +40,7 @@ import heapq
 import json
 import logging
 import math
+import os
 import random
 import sys
 import time
@@ -200,7 +201,7 @@ class TransactionGenerator:
             category_weights=weights,
             # ~12% of customers legitimately gamble / buy crypto / gift cards
             risky_affinity=r.uniform(0.03, 0.12) if r.random() < 0.12 else 0.0,
-            activity=r.paretovariate(2.0),
+            activity=r.lognormvariate(0.0, 0.5),
         )
 
     # -------------------------------------------------------------- iteration
@@ -501,6 +502,29 @@ async def _watch_drift_flag(
         await client.aclose()
 
 
+async def _resume_point(client, key: str, backfill_seconds: float) -> float:
+    """Start ``backfill_seconds`` in the past (warm windows), or where we left off.
+
+    The checkpoint prevents a restarted producer from replaying an hour that the
+    feature store has already seen, which would double-count sliding windows.
+    """
+    start = time.time() - backfill_seconds
+    try:
+        last = await client.get(key)
+        if last is not None:
+            start = max(start, float(last))
+    except Exception as exc:
+        log.warning("could not read producer checkpoint: %s", exc)
+    return start
+
+
+async def _checkpoint(client, key: str, ts: float) -> None:
+    try:
+        await client.set(key, repr(ts))
+    except Exception as exc:
+        log.debug("checkpoint failed: %s", exc)
+
+
 async def run_live(args: argparse.Namespace) -> None:
     from aiokafka import AIOKafkaProducer
     from prometheus_client import Counter, Gauge, start_http_server
@@ -511,12 +535,17 @@ async def run_live(args: argparse.Namespace) -> None:
     lag_gauge = Gauge("producer_schedule_lag_seconds", "How far behind real time we are")
     start_http_server(args.metrics_port)
 
+    import redis.asyncio as aioredis
+
+    checkpoint_key = settings.redis_key("producer", "last_ts")
+    control = aioredis.from_url(settings.redis_url, decode_responses=True)
+    start_ts = await _resume_point(control, checkpoint_key, args.backfill_seconds)
     gen = TransactionGenerator(
         n_accounts=args.accounts,
         rate=args.rate,
         seed=args.seed,
         drift=args.drift,
-        start_ts=time.time(),
+        start_ts=start_ts,
     )
     await _ensure_topic(settings.kafka_bootstrap, settings.kafka_topic, settings.kafka_partitions)
     producer = AIOKafkaProducer(
@@ -537,12 +566,13 @@ async def run_live(args: argparse.Namespace) -> None:
         )
     )
     log.info(
-        "streaming %s tx/s for %d accounts to %s (drift=%s, burst=%s)",
+        "streaming %s tx/s for %d accounts to %s (drift=%s, burst=%s, backfill=%.0fs)",
         args.rate,
         args.accounts,
         settings.kafka_topic,
         gen.drift,
         args.burst,
+        time.time() - start_ts,
     )
     sent = 0
     try:
@@ -559,10 +589,13 @@ async def run_live(args: argparse.Namespace) -> None:
             await producer.send(settings.kafka_topic, txn, key=txn["account_id"])
             produced.labels(txn["fraud_pattern"] or "legit").inc()
             sent += 1
+            if sent % 1000 == 0:
+                await _checkpoint(control, checkpoint_key, txn["timestamp"])
             if sent % 10_000 == 0:
                 log.info("produced %d transactions", sent)
     finally:
         watcher.cancel()
+        await control.aclose()
         await producer.flush()
         await producer.stop()
         log.info("producer stopped after %d transactions", sent)
@@ -588,6 +621,12 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
         "--dry-run",
         action="store_true",
         help="print JSON lines to stdout instead of producing to Kafka",
+    )
+    p.add_argument(
+        "--backfill-seconds",
+        type=float,
+        default=float(os.getenv("PRODUCER_BACKFILL_SECONDS", "0")),
+        help="on first start, replay this much history as fast as possible",
     )
     p.add_argument("--metrics-port", type=int, default=9100)
     return p.parse_args(argv)

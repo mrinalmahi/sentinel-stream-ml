@@ -35,13 +35,16 @@ FEATURE_NAMES: list[str] = [
     "geo_distance_km",
     "geo_velocity_kmh",
     "is_new_device",
-    "log_account_txn_count",
+    "log_history_depth",
 ]
 
 WINDOWS_SECONDS = {"1m": 60, "10m": 600, "1h": 3600}
 HORIZON_SECONDS = max(WINDOWS_SECONDS.values())
 MAX_GAP_SECONDS = 7 * 24 * 3600
 MAX_VELOCITY_KMH = 5000.0
+# Lifetime counts grow forever in a live system; a capped "how much history do we
+# have" signal keeps the feature stationary once an account is warmed up.
+HISTORY_DEPTH_CAP = 20
 
 # Prior risk per merchant category (would come from historical chargebacks).
 MERCHANT_RISK: dict[str, float] = {
@@ -142,7 +145,7 @@ def compute_features(
         distance,
         velocity,
         0.0 if device_known else 1.0,
-        math.log1p(state.n),
+        math.log1p(min(state.n, HISTORY_DEPTH_CAP)),
     ]
 
 

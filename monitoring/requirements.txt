@@ -1,0 +1,9 @@
+evidently==0.4.40
+numpy==1.26.4
+pandas==2.2.3
+pyarrow==18.1.0
+asyncpg==0.30.0
+redis==5.2.1
+httpx==0.28.1
+pydantic==2.10.4
+prometheus-client==0.21.1

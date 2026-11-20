@@ -18,24 +18,26 @@ from producer.stream import TransactionGenerator
 
 
 def build_dataset(
-    n_events: int = 300_000,
-    n_accounts: int = 2000,
+    n_events: int = 500_000,
+    n_accounts: int = 10_000,
     rate: float = 50.0,
     seed: int = 42,
     drift_fraction: float = 0.0,
-    burn_in: float = 0.1,
+    burn_in_seconds: float = 3600.0,
     start_ts: float = 1.8e9,
 ) -> pd.DataFrame:
     """Simulate ``n_events`` transactions and return features + labels.
 
     ``drift_fraction`` switches the simulator into drift mode for the last
     fraction of the stream (used when retraining after drift is detected).
-    The first ``burn_in`` fraction only warms up account state and is dropped.
+    The first ``burn_in_seconds`` of simulated time only warm up account state
+    and are dropped - mirroring the producer's live backfill, so the sliding
+    windows of training rows and live rows are filled the same way.
     """
     gen = TransactionGenerator(n_accounts=n_accounts, rate=rate, seed=seed, start_ts=start_ts)
     states: dict[str, AccountState] = defaultdict(AccountState)
     drift_start = int(n_events * (1 - drift_fraction)) if drift_fraction > 0 else n_events
-    skip = int(n_events * burn_in)
+    warm_until = start_ts + burn_in_seconds
 
     rows: list[list[float]] = []
     meta: list[tuple] = []
@@ -44,7 +46,7 @@ def build_dataset(
             gen.drift = True
         txn = next(gen)
         state = states[txn["account_id"]]
-        if i >= skip:
+        if txn["timestamp"] >= warm_until:
             rows.append(compute_features(state, txn))
             meta.append(
                 (

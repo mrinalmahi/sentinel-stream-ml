@@ -43,7 +43,8 @@ services:
     environment:
       <<: *app-env
       PRODUCER_RATE: ${PRODUCER_RATE:-50}
-      PRODUCER_ACCOUNTS: ${PRODUCER_ACCOUNTS:-2000}
+      PRODUCER_ACCOUNTS: ${PRODUCER_ACCOUNTS:-10000}
+      PRODUCER_BACKFILL_SECONDS: ${PRODUCER_BACKFILL_SECONDS:-3600}
       PRODUCER_SEED: ${PRODUCER_SEED:-42}
       DRIFT_MODE: ${DRIFT_MODE:-false}
     depends_on:
@@ -130,7 +131,7 @@ services:
       dockerfile: training/Dockerfile
     environment:
       <<: *app-env
-      TRAIN_EVENTS: ${TRAIN_EVENTS:-300000}
+      TRAIN_EVENTS: ${TRAIN_EVENTS:-500000}
     volumes:
       - model-store:/models
     depends_on:
@@ -162,6 +163,30 @@ services:
       timeout: 5s
       retries: 6
       start_period: 15s
+
+  # ---------------------------------------------------------- monitoring
+  drift-monitor:
+    build:
+      context: .
+      dockerfile: monitoring/Dockerfile
+    environment:
+      <<: *app-env
+      DRIFT_CHECK_INTERVAL: ${DRIFT_CHECK_INTERVAL:-60}
+      DRIFT_WINDOW_SECONDS: ${DRIFT_WINDOW_SECONDS:-600}
+      DRIFT_SHARE_THRESHOLD: ${DRIFT_SHARE_THRESHOLD:-0.3}
+      DRIFT_CONSECUTIVE: ${DRIFT_CONSECUTIVE:-2}
+      RETRAIN_COOLDOWN_SECONDS: ${RETRAIN_COOLDOWN_SECONDS:-1800}
+      ALERT_WEBHOOK_URL: ${ALERT_WEBHOOK_URL:-}
+      REPORT_DIR: /reports
+    volumes:
+      - model-store:/models:ro
+      - drift-reports:/reports
+    depends_on:
+      postgres:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+    restart: unless-stopped
 
   # ------------------------------------------------------- observability
   prometheus:
@@ -199,5 +224,6 @@ volumes:
   postgres-data:
   mlflow-data:
   model-store:
+  drift-reports:
   prometheus-data:
   grafana-data:

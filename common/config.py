@@ -69,7 +69,7 @@ class Settings:
 
     # --- Producer ---------------------------------------------------------
     producer_rate: float = field(default_factory=lambda: _env_float("PRODUCER_RATE", 50.0))
-    producer_accounts: int = field(default_factory=lambda: _env_int("PRODUCER_ACCOUNTS", 2000))
+    producer_accounts: int = field(default_factory=lambda: _env_int("PRODUCER_ACCOUNTS", 10000))
     producer_seed: int = field(default_factory=lambda: _env_int("PRODUCER_SEED", 42))
     drift_mode: bool = field(default_factory=lambda: _env_bool("DRIFT_MODE", False))
 
