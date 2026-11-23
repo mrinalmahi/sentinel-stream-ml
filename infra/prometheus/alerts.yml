@@ -1,0 +1,46 @@
+groups:
+  - name: sentinel-serving
+    rules:
+      - alert: PredictLatencyP99High
+        expr: |
+          histogram_quantile(0.99,
+            sum by (le) (rate(api_request_duration_seconds_bucket{endpoint="/predict"}[2m]))) > 0.05
+        for: 2m
+        labels: { severity: warning }
+        annotations:
+          summary: "/predict p99 latency above 50 ms"
+
+      - alert: PredictErrorRateHigh
+        expr: |
+          sum(rate(api_http_requests_total{endpoint="/predict", status=~"5.."}[2m]))
+            / clamp_min(sum(rate(api_http_requests_total{endpoint="/predict"}[2m])), 1e-9) > 0.01
+        for: 2m
+        labels: { severity: critical }
+        annotations:
+          summary: "More than 1% of /predict calls fail"
+
+      - alert: FeatureStoreLagging
+        expr: consumer_event_lag_seconds > 30
+        for: 2m
+        labels: { severity: warning }
+        annotations:
+          summary: "Feature processor is more than 30 s behind the stream"
+
+  - name: sentinel-model
+    rules:
+      - alert: DataDriftDetected
+        expr: drift_dataset_drift == 1 or drift_prediction_detected == 1
+        for: 1m
+        labels: { severity: warning }
+        annotations:
+          summary: "Evidently reports data or prediction drift"
+          description: "{{ $value }} - share of drifted features is tracked in drift_share_of_drifted_features"
+
+      - alert: FlaggedRateAnomalous
+        expr: |
+          sum(rate(api_predictions_total{decision="fraud"}[10m]))
+            / clamp_min(sum(rate(api_predictions_total[10m])), 1e-9) > 0.05
+        for: 5m
+        labels: { severity: warning }
+        annotations:
+          summary: "More than 5% of transactions are being flagged as fraud"

@@ -1,0 +1,31 @@
+global:
+  scrape_interval: 5s
+  evaluation_interval: 15s
+  external_labels:
+    project: sentinel-stream-ml
+
+rule_files:
+  - /etc/prometheus/alerts.yml
+
+scrape_configs:
+  - job_name: api
+    metrics_path: /metrics
+    static_configs:
+      - targets: ["api:8000"]
+
+  - job_name: producer
+    static_configs:
+      - targets: ["producer:9100"]
+
+  - job_name: consumer
+    static_configs:
+      - targets: ["consumer:9101"]
+
+  - job_name: drift-monitor
+    scrape_interval: 15s
+    static_configs:
+      - targets: ["drift-monitor:9102"]
+
+  - job_name: prometheus
+    static_configs:
+      - targets: ["localhost:9090"]
