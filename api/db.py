@@ -1,8 +1,10 @@
 """Non-blocking prediction logging to PostgreSQL.
 
-``/predict`` only enqueues a record; a background task drains the queue in
-batches with ``COPY`` so database latency never shows up in request latency.
-If the queue is full (database down/slow) records are dropped and counted.
+``/predict`` only appends a record to an in-memory buffer; a background task
+drains the whole buffer every ``flush_interval`` with one ``COPY`` per chunk,
+so database latency never shows up in request latency. Draining in bulk (no
+per-row awaits) keeps the writer cheap even when the event loop is saturated.
+If the buffer is full (database down/slow) records are dropped and counted.
 """
 
 from __future__ import annotations
@@ -11,6 +13,7 @@ import asyncio
 import contextlib
 import json
 import logging
+from collections import deque
 from datetime import UTC, datetime
 
 from prometheus_client import Counter, Gauge
@@ -61,12 +64,17 @@ QUEUE = Gauge("api_prediction_log_queue_size", "Prediction rows waiting to be wr
 
 class PredictionLogger:
     def __init__(
-        self, dsn: str, max_queue: int = 20_000, batch_size: int = 500, flush_interval: float = 0.5
+        self,
+        dsn: str,
+        max_buffer: int = 100_000,
+        batch_size: int = 5_000,
+        flush_interval: float = 0.25,
     ) -> None:
         self.dsn = dsn
+        self.max_buffer = max_buffer
         self.batch_size = batch_size
         self.flush_interval = flush_interval
-        self.queue: asyncio.Queue[tuple] = asyncio.Queue(maxsize=max_queue)
+        self.buffer: deque[tuple] = deque()
         self.pool = None
         self._task: asyncio.Task | None = None
 
@@ -111,10 +119,10 @@ class PredictionLogger:
             model_version,
             latency_ms,
         )
-        try:
-            self.queue.put_nowait(record)
-        except asyncio.QueueFull:
+        if len(self.buffer) >= self.max_buffer:
             DROPPED.inc()
+            return
+        self.buffer.append(record)
 
     async def ping(self) -> bool:
         if self.pool is None:
@@ -145,18 +153,13 @@ class PredictionLogger:
     async def _run(self) -> None:
         await self._connect()
         while True:
-            batch = [await self.queue.get()]
-            deadline = asyncio.get_running_loop().time() + self.flush_interval
-            while len(batch) < self.batch_size:
-                timeout = deadline - asyncio.get_running_loop().time()
-                if timeout <= 0:
-                    break
-                try:
-                    batch.append(await asyncio.wait_for(self.queue.get(), timeout))
-                except TimeoutError:
-                    break
-            QUEUE.set(self.queue.qsize())
-            await self._write(batch)
+            await asyncio.sleep(self.flush_interval)
+            QUEUE.set(len(self.buffer))
+            while self.buffer:
+                await self._write(self._take(self.batch_size))
+
+    def _take(self, n: int) -> list[tuple]:
+        return [self.buffer.popleft() for _ in range(min(n, len(self.buffer)))]
 
     async def _write(self, batch: list[tuple]) -> None:
         try:
@@ -168,8 +171,5 @@ class PredictionLogger:
             log.error("failed to write %d prediction rows: %s", len(batch), exc)
 
     async def _flush_remaining(self) -> None:
-        batch = []
-        while not self.queue.empty():
-            batch.append(self.queue.get_nowait())
-        if batch:
-            await self._write(batch)
+        while self.buffer:
+            await self._write(self._take(self.batch_size))

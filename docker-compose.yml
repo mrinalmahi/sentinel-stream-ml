@@ -219,6 +219,22 @@ services:
     depends_on:
       - prometheus
 
+  # ------------------------------------------------------- load testing
+  locust:
+    image: locustio/locust:2.32.4
+    profiles: ["loadtest"]
+    working_dir: /mnt/locust
+    environment:
+      PYTHONPATH: /mnt/locust
+      PRODUCER_ACCOUNTS: ${PRODUCER_ACCOUNTS:-10000}
+    volumes:
+      - .:/mnt/locust
+    ports:
+      - "8089:8089"
+    command: ["-f", "/mnt/locust/tests/locustfile.py", "--host", "http://api:8000"]
+    depends_on:
+      - api
+
 volumes:
   redpanda-data:
   redis-data:

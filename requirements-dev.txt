@@ -1,0 +1,12 @@
+# Everything needed to lint and run the full unit-test suite locally / in CI.
+-r api/requirements.txt
+-r consumer/requirements.txt
+-r producer/requirements.txt
+-r training/requirements.txt
+-r monitoring/requirements.txt
+
+pytest==8.3.4
+pytest-asyncio==0.24.0
+fakeredis[lua]==2.26.2
+locust==2.32.4
+ruff==0.8.4
